@@ -20,6 +20,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Pull data and predict
+        env:
+          APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
         run: python -m oddlytics.pipeline daily --seasons 2
       - name: Commit updated database
         run: |
