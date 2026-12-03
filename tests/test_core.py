@@ -121,3 +121,15 @@ def test_manual_csv(tmp_path):
     assert len(rows) == 2 and len(problems) == 2
     assert rows[0]["date"] == "2026-11-30" and rows[0]["home_goals"] == 2
     assert rows[1]["home_goals"] is None and rows[1]["competition"] == "NGA1"
+
+
+def test_thesportsdb_parse():
+    from oddlytics.config import BY_CODE
+    from oddlytics.sources.thesportsdb import parse_event, Client, TheSportsDBError
+    done = {"idEvent": "1", "dateEvent": "2025-11-25", "strHomeTeam": "Ghazl El Mahalla", "strAwayTeam": "Petrojet",
+            "intHomeScore": "2", "intAwayScore": "0", "strStatus": "Match Finished", "strSeason": "2025-2026"}
+    nxt = {**done, "idEvent": "2", "intHomeScore": None, "intAwayScore": None, "strStatus": "Not Started"}
+    a, b = parse_event(done, BY_CODE["EGY1"]), parse_event(nxt, BY_CODE["EGY1"])
+    assert (a["home_goals"], a["away_goals"]) == (2, 0) and b["home_goals"] is None
+    with pytest.raises(TheSportsDBError):
+        Client("123")

@@ -16,7 +16,7 @@ import numpy as np
 from . import db, model
 from .config import COMPETITIONS, HISTORY_SEASONS
 from .markets import markets, top_scores
-from .sources import apifootball, csvfiles, fbref, statsbomb
+from .sources import apifootball, csvfiles, fbref, statsbomb, thesportsdb
 
 log = logging.getLogger("oddlytics")
 
@@ -82,9 +82,27 @@ def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
                     log.warning("api-football %s failed: %s", comp.code, e)
             log.info("api-football requests used this run: %d", client.calls)
 
-        # 2. FBref, only for competitions still without API-Football data
-        gaps = [c for c in COMPETITIONS
-                if not _has_source(conn, c.code, "api-football") and not _has_source(conn, c.code, "manual")]
+        # 1b. TheSportsDB (paid key only), for competitions with no data from the sources above
+        def gaps_now():
+            return [c for c in COMPETITIONS
+                    if not any(_has_source(conn, c.code, src) for src in ("api-football", "manual", "thesportsdb"))]
+        try:
+            tsdb = thesportsdb.Client()
+        except thesportsdb.TheSportsDBError as e:
+            tsdb = None
+            log.info("TheSportsDB skipped: %s", e)
+        if tsdb:
+            for comp in gaps_now():
+                try:
+                    rows = thesportsdb.fetch(tsdb, comp, seasons)
+                    db.upsert_matches(conn, rows)
+                    conn.commit()
+                    log.info("thesportsdb %s: %d matches", comp.code, len(rows))
+                except Exception as e:
+                    log.warning("thesportsdb %s failed: %s", comp.code, e)
+
+        # 2. FBref, only for competitions still without data
+        gaps = gaps_now()
         if use_fbref and gaps:
             try:
                 ids = fbref.discover_ids(gaps)

@@ -30,6 +30,8 @@ Values are probabilities between 0 and 1. No model predicts football perfectly; 
    - **Your own CSV files** in `data/manual/` (see below). Always read first; needs no website.
    - [API-Football](https://www.api-football.com) is the main feed: fixtures and results for all 10
      competitions. The free plan gives 100 requests a day; a daily run uses about 20.
+   - [TheSportsDB](https://www.thesportsdb.com), only with a paid key in `THESPORTSDB_KEY` (the free
+     key returns just 15 matches a season, too few to predict from).
    - [FBref](https://fbref.com) fills any competition API-Football returns nothing for.
    - [StatsBomb Open Data](https://github.com/statsbomb/open-data) adds xG to AFCON 2023 matches.
 2. **Model** (`oddlytics/model.py`): a Dixon-Coles goals model with attack/defence ratings per team,
