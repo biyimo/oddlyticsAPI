@@ -1,0 +1,14 @@
+# Render free web service: https://render.com (sleeps after 15 min idle; upgrade to Starter ~$7/mo to keep it awake)
+services:
+  - type: web
+    name: oddlytics-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn oddlytics.api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ODDLYTICS_KEY_HASHES
+        sync: false          # paste the hash printed by `python -m oddlytics.keys create`
+      - key: ODDLYTICS_CORS_ORIGINS
+        value: "*"           # set to your app's domain once it is live
