@@ -1,6 +1,7 @@
 """Daily job: pull data, fit the model, store predictions for upcoming matches.
 
-    python -m oddlytics.pipeline refresh      # fetch data from FBref + StatsBomb
+    python -m oddlytics.pipeline refresh      # fetch data (API-Football, FBref for gaps, StatsBomb xG)
+    python -m oddlytics.pipeline check-apifootball   # confirm league ids and seasons on your key
     python -m oddlytics.pipeline predict      # fit model, write predictions
     python -m oddlytics.pipeline daily        # both
     python -m oddlytics.pipeline backtest     # how accurate were we on past matches?
@@ -15,37 +16,107 @@ import numpy as np
 from . import db, model
 from .config import COMPETITIONS, HISTORY_SEASONS
 from .markets import markets, top_scores
-from .sources import fbref, statsbomb
+from .sources import apifootball, fbref, statsbomb
 
 log = logging.getLogger("oddlytics")
 
 
-def refresh(seasons: int = HISTORY_SEASONS):
+def _has_source(conn, comp_code, source):
+    return conn.execute("SELECT 1 FROM matches WHERE competition = ? AND source = ? LIMIT 1",
+                        (comp_code, source)).fetchone() is not None
+
+
+def merge_xg(conn, rows):
+    """Attach xG from another source to matches we already have (same competition, date and teams).
+    Rows that match nothing are inserted as new matches."""
+    from .teams import normalise
+    new = []
+    for r in rows:
+        key = (normalise(r["home_team"]), normalise(r["away_team"]))
+        hit = None
+        for m in conn.execute("SELECT match_id, home_team, away_team FROM matches WHERE competition = ? AND date = ?",
+                              (r["competition"], r["date"])):
+            if (normalise(m["home_team"]), normalise(m["away_team"])) == key:
+                hit = m["match_id"]
+                break
+        if hit:
+            conn.execute("UPDATE matches SET home_xg = COALESCE(?, home_xg), away_xg = COALESCE(?, away_xg) WHERE match_id = ?",
+                         (r.get("home_xg"), r.get("away_xg"), hit))
+        else:
+            new.append(r)
+    db.upsert_matches(conn, new)
+    return len(rows) - len(new)
+
+
+def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
+    """Pull data. API-Football is the main feed. FBref only fills competitions API-Football has no
+    data for (so the same match is never counted twice). StatsBomb adds xG to matches we already have."""
+    import os
+    if use_fbref is None:
+        use_fbref = os.environ.get("ODDLYTICS_USE_FBREF", "1") == "1"
     with db.connect() as conn:
+        # 1. API-Football
+        try:
+            client = apifootball.Client()
+        except apifootball.ApiFootballError as e:
+            client = None
+            log.warning("API-Football skipped: %s", e)
+        if client:
+            for comp in COMPETITIONS:
+                try:
+                    rows = apifootball.fetch(client, comp, seasons)
+                    db.upsert_matches(conn, rows)
+                    conn.commit()
+                    log.info("api-football %s: %d matches", comp.code, len(rows))
+                except Exception as e:  # one competition failing should not stop the rest
+                    log.warning("api-football %s failed: %s", comp.code, e)
+            log.info("api-football requests used this run: %d", client.calls)
+
+        # 2. FBref, only for competitions still without API-Football data
+        gaps = [c for c in COMPETITIONS if not _has_source(conn, c.code, "api-football")]
+        if use_fbref and gaps:
+            try:
+                ids = fbref.discover_ids(gaps)
+            except Exception as e:
+                log.warning("FBref unreachable (%s); only pinned ids will be tried", e)
+                ids = {c.code: c.fbref_id for c in gaps if c.fbref_id}
+            for comp in gaps:
+                if comp.code not in ids:
+                    log.warning("fbref: no competition id found for %s", comp.code)
+                    continue
+                try:
+                    rows = fbref.fetch(comp, ids[comp.code], seasons)
+                    db.upsert_matches(conn, rows)
+                    conn.commit()
+                    log.info("fbref %s: %d matches", comp.code, len(rows))
+                except Exception as e:
+                    log.warning("fbref %s failed: %s", comp.code, e)
+
+        # 3. StatsBomb xG
         for comp in COMPETITIONS:
             if comp.statsbomb:
                 try:
                     rows = statsbomb.fetch(comp)
-                    db.upsert_matches(conn, rows)
-                    log.info("statsbomb %s: %d matches", comp.code, len(rows))
-                except Exception as e:  # one source failing should not stop the rest
+                    merged = merge_xg(conn, rows)
+                    log.info("statsbomb %s: %d matches (%d merged into existing)", comp.code, len(rows), merged)
+                except Exception as e:
                     log.warning("statsbomb %s failed: %s", comp.code, e)
+
+
+def check_apifootball():
+    """Confirm each league id points at the right competition, and which seasons the key can read."""
+    client = apifootball.Client()
+    for comp in COMPETITIONS:
+        lid = apifootball.LEAGUE_IDS[comp.code]
         try:
-            ids = fbref.discover_ids(COMPETITIONS)
+            info = client.league(lid)
+            seasons = [s["year"] for s in info["seasons"]]
+            current = [s["year"] for s in info["seasons"] if s.get("current")]
+            print(f"{comp.code:6} id={lid:<4} {info['league']['name']} ({info['country']['name']})  "
+                  f"seasons {min(seasons)}-{max(seasons)} current={current}")
         except Exception as e:
-            log.warning("FBref unreachable (%s); only pinned ids will be tried", e)
-            ids = {c.code: c.fbref_id for c in COMPETITIONS if c.fbref_id}
-        for comp in COMPETITIONS:
-            if comp.code not in ids:
-                log.warning("fbref: no competition id found for %s", comp.code)
-                continue
-            try:
-                rows = fbref.fetch(comp, ids[comp.code], seasons)
-                db.upsert_matches(conn, rows)
-                conn.commit()
-                log.info("fbref %s: %d matches", comp.code, len(rows))
-            except Exception as e:
-                log.warning("fbref %s failed: %s", comp.code, e)
+            print(f"{comp.code:6} id={lid:<4} ERROR {e}")
+    print(f"requests used: {client.calls}")
 
 
 def _rows(conn, before=None):
@@ -107,7 +178,7 @@ def backtest(start: str, refit_every_days: int = 30):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["refresh", "predict", "daily", "backtest"])
+    ap.add_argument("command", choices=["refresh", "predict", "daily", "backtest", "check-apifootball"])
     ap.add_argument("--seasons", type=int, default=HISTORY_SEASONS)
     ap.add_argument("--start", default=(date.today() - timedelta(days=365)).isoformat())
     a = ap.parse_args()
@@ -115,6 +186,8 @@ def main():
         refresh(a.seasons)
     if a.command in ("predict", "daily"):
         predict()
+    if a.command == "check-apifootball":
+        check_apifootball()
     if a.command == "backtest":
         backtest(a.start)
 

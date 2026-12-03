@@ -87,3 +87,23 @@ def test_pipeline_and_api(tmpdb):
 def test_backtest_runs(tmpdb):
     res = pipeline.backtest((date(2026, 12, 3) - timedelta(days=120)).isoformat())
     assert res["matches"] > 20 and 0 < res["1x2_brier"] < 0.75
+
+
+def test_apifootball_parse_and_xg_merge(tmp_path, monkeypatch):
+    from oddlytics.config import BY_CODE
+    from oddlytics.sources.apifootball import parse_fixture
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "m.db")
+    fx = {"fixture": {"id": 99, "date": "2024-01-13T20:00:00+00:00", "status": {"short": "AET"}},
+          "league": {"season": 2023},
+          "teams": {"home": {"name": "Ivory Coast"}, "away": {"name": "Guinea-Bissau"}},
+          "goals": {"home": 3, "away": 1}, "score": {"fulltime": {"home": 2, "away": 0}}}
+    row = parse_fixture(fx, BY_CODE["AFCON"])
+    assert row["match_id"] == "af-99" and (row["home_goals"], row["away_goals"]) == (2, 0) and row["neutral"] == 1
+    cancelled = {**fx, "fixture": {**fx["fixture"], "status": {"short": "CANC"}}}
+    assert parse_fixture(cancelled, BY_CODE["AFCON"]) is None
+    sb = {**row, "match_id": "sb", "home_team": "Côte d'Ivoire", "home_xg": 0.7, "away_xg": 0.5, "source": "statsbomb"}
+    with db.connect() as conn:
+        db.upsert_matches(conn, [row])
+        assert pipeline.merge_xg(conn, [sb]) == 1
+        got = conn.execute("SELECT COUNT(*) n, MAX(home_xg) x FROM matches").fetchone()
+    assert got["n"] == 1 and got["x"] == 0.7
