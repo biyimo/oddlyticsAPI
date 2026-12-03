@@ -68,6 +68,9 @@ def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
                     db.upsert_matches(conn, rows)
                     conn.commit()
                     log.info("api-football %s: %d matches", comp.code, len(rows))
+                except apifootball.QuotaExceeded as e:
+                    log.warning("api-football daily limit reached (%s); skipping the rest until tomorrow", e)
+                    break
                 except Exception as e:  # one competition failing should not stop the rest
                     log.warning("api-football %s failed: %s", comp.code, e)
             log.info("api-football requests used this run: %d", client.calls)

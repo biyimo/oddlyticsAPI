@@ -32,6 +32,10 @@ class ApiFootballError(RuntimeError):
     pass
 
 
+class QuotaExceeded(ApiFootballError):
+    """Daily request limit reached; it resets around midnight UTC."""
+
+
 class Client:
     def __init__(self, key: str | None = None):
         self.key = key or os.environ.get("APIFOOTBALL_KEY")
@@ -56,6 +60,8 @@ class Client:
                 if isinstance(errors, dict) and any("rate" in k.lower() for k in errors):
                     time.sleep(10 * (attempt + 1))
                     continue
+                if isinstance(errors, dict) and "requests" in errors:
+                    raise QuotaExceeded(str(errors["requests"]))
                 raise ApiFootballError(f"{path} {params}: {errors}")
             return body.get("response", [])
         raise ApiFootballError(f"{path} {params}: rate limited")
@@ -106,7 +112,9 @@ def fetch(client: Client, competition, seasons: int) -> list[dict]:
     for year in client.seasons(league_id, seasons):
         try:
             fixtures = client.get("fixtures", league=league_id, season=year)
-        except ApiFootballError as e:
+        except QuotaExceeded:
+            raise
+        except ApiFootballError:
             # Free plans may not include every season: keep what we can get.
             if rows:
                 break
