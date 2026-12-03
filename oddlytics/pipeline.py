@@ -16,7 +16,7 @@ import numpy as np
 from . import db, model
 from .config import COMPETITIONS, HISTORY_SEASONS
 from .markets import markets, top_scores
-from .sources import apifootball, fbref, statsbomb
+from .sources import apifootball, csvfiles, fbref, statsbomb
 
 log = logging.getLogger("oddlytics")
 
@@ -55,6 +55,13 @@ def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
     if use_fbref is None:
         use_fbref = os.environ.get("ODDLYTICS_USE_FBREF", "1") == "1"
     with db.connect() as conn:
+        # 0. Your own CSV files in data/manual/ (always read first, never needs the internet)
+        rows, problems = csvfiles.read()
+        for p in problems:
+            log.warning("manual csv: %s", p)
+        db.upsert_matches(conn, rows)
+        log.info("manual csv: %d matches", len(rows))
+
         # 1. API-Football
         try:
             client = apifootball.Client()
@@ -76,7 +83,8 @@ def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
             log.info("api-football requests used this run: %d", client.calls)
 
         # 2. FBref, only for competitions still without API-Football data
-        gaps = [c for c in COMPETITIONS if not _has_source(conn, c.code, "api-football")]
+        gaps = [c for c in COMPETITIONS
+                if not _has_source(conn, c.code, "api-football") and not _has_source(conn, c.code, "manual")]
         if use_fbref and gaps:
             try:
                 ids = fbref.discover_ids(gaps)

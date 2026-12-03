@@ -27,6 +27,7 @@ Values are probabilities between 0 and 1. No model predicts football perfectly; 
 ## How it works
 
 1. **Data** (`oddlytics/sources/`):
+   - **Your own CSV files** in `data/manual/` (see below). Always read first; needs no website.
    - [API-Football](https://www.api-football.com) is the main feed: fixtures and results for all 10
      competitions. The free plan gives 100 requests a day; a daily run uses about 20.
    - [FBref](https://fbref.com) fills any competition API-Football returns nothing for.
@@ -53,6 +54,23 @@ uvicorn oddlytics.api.main:app --reload                  # docs at http://localh
 ```bash
 curl -H "X-API-Key: odl_..." "http://localhost:8000/v1/predictions?competition=NGA1"
 ```
+
+## Adding results yourself (CSV)
+
+Put one or more `.csv` files in `data/manual/` (copy `TEMPLATE.csv.example`):
+
+```
+competition,date,home_team,away_team,home_goals,away_goals
+NGA1,2026-11-30,Enyimba,Rangers International,2,1
+NGA1,2026-12-07,Kano Pillars,Enyimba,,
+```
+
+- Leave both scores empty for upcoming matches: those get predictions.
+- Use the same spelling for a team every time.
+- The model needs history: aim for at least one full past season per league for useful predictions.
+- Competitions with CSV data are not fetched from FBref, so nothing is counted twice.
+
+Then run `python -m oddlytics.pipeline daily`. Bad lines are listed as warnings and skipped.
 
 ## Endpoints
 

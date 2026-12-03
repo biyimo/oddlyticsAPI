@@ -107,3 +107,17 @@ def test_apifootball_parse_and_xg_merge(tmp_path, monkeypatch):
         assert pipeline.merge_xg(conn, [sb]) == 1
         got = conn.execute("SELECT COUNT(*) n, MAX(home_xg) x FROM matches").fetchone()
     assert got["n"] == 1 and got["x"] == 0.7
+
+
+def test_manual_csv(tmp_path):
+    from oddlytics.sources import csvfiles
+    (tmp_path / "nga.csv").write_text(
+        "competition,date,home_team,away_team,home_goals,away_goals\n"
+        "NGA1,30/11/2026,Enyimba,Rangers International,2,1\n"
+        "nga1,2026-12-07,Kano Pillars,Enyimba,,\n"
+        "XXX,2026-12-07,A,B,,\n"
+        "NGA1,2026-12-07,A,B,1,\n", encoding="utf-8")
+    rows, problems = csvfiles.read(tmp_path)
+    assert len(rows) == 2 and len(problems) == 2
+    assert rows[0]["date"] == "2026-11-30" and rows[0]["home_goals"] == 2
+    assert rows[1]["home_goals"] is None and rows[1]["competition"] == "NGA1"
