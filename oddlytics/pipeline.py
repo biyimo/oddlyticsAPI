@@ -3,7 +3,8 @@
     python -m oddlytics.pipeline refresh      # fetch data (API-Football, FBref for gaps, StatsBomb xG)
     python -m oddlytics.pipeline check-apifootball   # confirm league ids and seasons on your key
     python -m oddlytics.pipeline predict      # fit model, write predictions
-    python -m oddlytics.pipeline daily        # both
+    python -m oddlytics.pipeline odds         # pre-match odds for the next days (API-Football)
+    python -m oddlytics.pipeline daily        # refresh + predict + odds
     python -m oddlytics.pipeline backtest     # how accurate were we on past matches?
 """
 import argparse
@@ -132,6 +133,56 @@ def refresh(seasons: int = HISTORY_SEASONS, use_fbref: bool | None = None):
                     log.warning("statsbomb %s failed: %s", comp.code, e)
 
 
+def refresh_odds(days: int | None = None, max_requests: int | None = None):
+    """Pre-match odds from API-Football for upcoming matches we have. Capped so odds never use up the
+    daily quota: ODDLYTICS_ODDS_DAYS (default 2) and ODDLYTICS_ODDS_MAX_REQUESTS (default 30).
+    ODDLYTICS_ODDS_BOOKMAKER picks a bookmaker by name when it has prices (default Bet365)."""
+    import os
+    days = days if days is not None else int(os.environ.get("ODDLYTICS_ODDS_DAYS", "2"))
+    budget = max_requests if max_requests is not None else int(os.environ.get("ODDLYTICS_ODDS_MAX_REQUESTS", "30"))
+    preferred = os.environ.get("ODDLYTICS_ODDS_BOOKMAKER", "Bet365")
+    if days <= 0 or budget <= 0:
+        return 0
+    try:
+        client = apifootball.Client()
+    except apifootball.ApiFootballError as e:
+        log.warning("odds skipped: %s", e)
+        return 0
+    stored = 0
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with db.connect() as conn:
+        today = date.today().isoformat()
+        for comp in COMPETITIONS:
+            # Only leagues with upcoming API-Football matches in the window are worth a request.
+            if not conn.execute(
+                "SELECT 1 FROM matches WHERE competition = ? AND source = 'api-football' AND home_goals IS NULL "
+                "AND date BETWEEN ? AND ? LIMIT 1",
+                (comp.code, today, (date.today() + timedelta(days=days - 1)).isoformat()),
+            ).fetchone():
+                continue
+            left = budget - client.calls
+            if left <= 0:
+                log.info("odds: request budget (%d) used", budget)
+                break
+            try:
+                rows = apifootball.fetch_odds(client, comp, days, left, preferred)
+            except apifootball.QuotaExceeded as e:
+                log.warning("odds: daily limit reached (%s)", e)
+                break
+            except Exception as e:
+                log.warning("odds %s failed: %s", comp.code, e)
+                continue
+            for o in rows:
+                if conn.execute("SELECT 1 FROM matches WHERE match_id = ?", (o["match_id"],)).fetchone():
+                    conn.execute("INSERT OR REPLACE INTO odds VALUES (?,?,?,?)",
+                                 (o["match_id"], o["bookmaker"], now, json.dumps(o["prices"])))
+                    stored += 1
+            conn.commit()
+            log.info("odds %s: %d matches", comp.code, len(rows))
+    log.info("odds stored: %d (requests used: %d)", stored, client.calls)
+    return stored
+
+
 def check_apifootball():
     """Confirm each league id points at the right competition, and which seasons the key can read."""
     client = apifootball.Client()
@@ -207,7 +258,7 @@ def backtest(start: str, refit_every_days: int = 30):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=["refresh", "predict", "daily", "backtest", "check-apifootball"])
+    ap.add_argument("command", choices=["refresh", "predict", "odds", "daily", "backtest", "check-apifootball"])
     ap.add_argument("--seasons", type=int, default=HISTORY_SEASONS)
     ap.add_argument("--start", default=(date.today() - timedelta(days=365)).isoformat())
     a = ap.parse_args()
@@ -215,6 +266,8 @@ def main():
         refresh(a.seasons)
     if a.command in ("predict", "daily"):
         predict()
+    if a.command in ("odds", "daily"):
+        refresh_odds()
     if a.command == "check-apifootball":
         check_apifootball()
     if a.command == "backtest":

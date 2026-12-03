@@ -5,7 +5,8 @@ Columns (header row required):
 - competition: one of NGA1, RSA1, EGY1, MAR1, ALG1, GHA1, TUN1, CAFCL, CAFCC, AFCON
 - date: YYYY-MM-DD (DD/MM/YYYY also accepted)
 - home_goals / away_goals: leave both empty for a match not played yet
-Optional columns: season, neutral (1 for a neutral ground), home_xg, away_xg.
+Optional columns: season, neutral (1 for a neutral ground), home_xg, away_xg,
+    time (kick-off as HH:MM, Lagos time, e.g. 16:00).
 Use the same spelling for a team every time.
 """
 import csv
@@ -26,6 +27,14 @@ def _date(s: str) -> str:
         except ValueError:
             pass
     raise ValueError(f"unrecognised date {s!r}")
+
+
+def _kickoff(day: str, s: str | None) -> str | None:
+    s = (s or "").strip()
+    if not s:
+        return None
+    t = datetime.strptime(s, "%H:%M")   # raises ValueError for a bad time
+    return f"{day}T{t:%H:%M}:00+01:00"   # Lagos time (WAT, no daylight saving)
 
 
 def _int(s):
@@ -62,6 +71,7 @@ def read(folder: Path = MANUAL_DIR) -> tuple[list[dict], list[str]]:
                         "competition": comp,
                         "season": r.get("season", "").strip() or None,
                         "date": day,
+                        "kickoff": _kickoff(day, r.get("time")),
                         "home_team": home,
                         "away_team": away,
                         "home_goals": hg,

@@ -68,6 +68,7 @@ NGA1,2026-12-07,Kano Pillars,Enyimba,,
 ```
 
 - Leave both scores empty for upcoming matches: those get predictions.
+- Optional `time` column: kick-off as `HH:MM` in Lagos time (e.g. `16:00`).
 - Use the same spelling for a team every time.
 - The model needs history: aim for at least one full past season per league for useful predictions.
 - Competitions with CSV data are not fetched from FBref, so nothing is counted twice.
@@ -83,6 +84,21 @@ Then run `python -m oddlytics.pipeline daily`. Bad lines are listed as warnings 
 | GET | `/v1/predictions?competition=&date_from=&date_to=` | Upcoming matches with predictions (default: next 7 days) |
 | GET | `/v1/predictions/{match_id}` | One match |
 | GET | `/v1/results?competition=&days=7` | Recent results, with the prediction we made if any |
+| GET | `/v1/standings?competition=NGA1&season=` | League table for the current (or given) season |
+
+Every match carries `kickoff` (ISO date-time with UTC offset, or `null` when the source gave no time) and,
+when we have them, `odds`: `{"bookmaker", "updated_at", "prices": {"1": 1.85, "X": 3.4, "O2.5": 2.1, ...}}`,
+decimal prices keyed by the same tip codes as `markets` (`1`, `X`, `2`, `1X`, `X2`, `12`, `BTTS`, `No BTTS`,
+`O1.5`-`O3.5`, `U1.5`-`U3.5`).
+
+**Standings** are worked out from the results in the database, so they cost no extra requests but are only as
+complete as the results we hold (`matches_counted` says how many were used). Cups return an empty table.
+
+**Odds** come from API-Football's pre-match odds, refreshed by the daily job (`python -m oddlytics.pipeline odds`
+runs it alone). To protect the 100-a-day free quota they are capped: `ODDLYTICS_ODDS_DAYS` (default 2: today and
+tomorrow) and `ODDLYTICS_ODDS_MAX_REQUESTS` (default 30). `ODDLYTICS_ODDS_BOOKMAKER` (default `Bet365`) is used
+when it has prices, otherwise the bookmaker covering the most markets. If your plan doesn't include odds for a
+league, that league is logged and skipped.
 
 ## Deploy for free
 
