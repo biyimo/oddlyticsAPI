@@ -6,6 +6,7 @@ Set the key in the APIFOOTBALL_KEY environment variable.
 """
 import os
 import time
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 
@@ -97,6 +98,7 @@ def parse_fixture(f: dict, competition) -> dict | None:
         "competition": competition.code,
         "season": str(f["league"]["season"]),
         "date": f["fixture"]["date"][:10],
+        "kickoff": f["fixture"]["date"],      # e.g. 2026-12-07T15:00:00+00:00
         "home_team": home,
         "away_team": away,
         "home_goals": hg,
@@ -104,6 +106,72 @@ def parse_fixture(f: dict, competition) -> dict | None:
         "neutral": 1 if competition.kind == "international" else 0,
         "source": "api-football",
     }
+
+
+# Pre-match odds: API-Football bet ids and how their values map onto our tip codes.
+ODDS_BETS = {
+    "Match Winner": {"Home": "1", "Draw": "X", "Away": "2"},
+    "Double Chance": {"Home/Draw": "1X", "Draw/Away": "X2", "Home/Away": "12"},
+    "Both Teams Score": {"Yes": "BTTS", "No": "No BTTS"},
+    "Goals Over/Under": {"Over 1.5": "O1.5", "Over 2.5": "O2.5", "Over 3.5": "O3.5",
+                         "Under 1.5": "U1.5", "Under 2.5": "U2.5", "Under 3.5": "U3.5"},
+}
+
+
+def parse_odds(item: dict, preferred: str | None = None) -> dict | None:
+    """One /odds response item -> {match_id, bookmaker, prices}. Uses the preferred bookmaker when it has
+    prices, otherwise the bookmaker with the most of our markets."""
+    best = None
+    for bm in item.get("bookmakers", []):
+        prices = {}
+        for bet in bm.get("bets", []):
+            codes = ODDS_BETS.get(bet.get("name"), {})
+            for v in bet.get("values", []):
+                code = codes.get(str(v.get("value")))
+                try:
+                    price = float(v.get("odd"))
+                except (TypeError, ValueError):
+                    continue
+                if code and price > 1:
+                    prices[code] = price
+        if not prices:
+            continue
+        score = (preferred is not None and bm.get("name", "").lower() == preferred.lower(), len(prices))
+        if best is None or score > best[0]:
+            best = (score, bm.get("name", "unknown"), prices)
+    if not best:
+        return None
+    return {"match_id": f"af-{item['fixture']['id']}", "bookmaker": best[1], "prices": best[2]}
+
+
+def fetch_odds(client: Client, competition, days: int, max_requests: int, preferred: str | None = None) -> list[dict]:
+    """Pre-match odds for the next `days` days (today included). Odds are paged 10 fixtures a page.
+    Stops once `max_requests` calls have been spent, so the daily quota is never used up by odds."""
+    league_id = LEAGUE_IDS[competition.code]
+    out, start = [], client.calls
+    season = client.seasons(league_id, 1)
+    if not season:
+        return []
+    for d in range(days):
+        day = (date.today() + timedelta(days=d)).isoformat()
+        page, pages = 1, 1
+        while page <= pages:
+            if client.calls - start >= max_requests:
+                return out
+            resp = client.session.get(f"{BASE}/odds", params={"league": league_id, "season": season[0],
+                                                              "date": day, "page": page}, timeout=60)
+            client.calls += 1
+            resp.raise_for_status()
+            body = resp.json()
+            errors = body.get("errors")
+            if errors:
+                if isinstance(errors, dict) and "requests" in errors:
+                    raise QuotaExceeded(str(errors["requests"]))
+                raise ApiFootballError(f"odds {competition.code} {day}: {errors}")
+            pages = int((body.get("paging") or {}).get("total") or 1)
+            out.extend(o for o in (parse_odds(i, preferred) for i in body.get("response", [])) if o)
+            page += 1
+    return out
 
 
 def fetch(client: Client, competition, seasons: int) -> list[dict]:

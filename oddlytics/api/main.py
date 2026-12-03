@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 
-from .. import db
+from .. import db, standings as standings_mod
 from ..config import BY_CODE, COMPETITIONS
 from ..keys import hash_key
 from ..markets import best_tip
@@ -59,6 +59,7 @@ def _match_out(row) -> dict:
         "competition": row["competition"],
         "competition_name": BY_CODE[row["competition"]].name if row["competition"] in BY_CODE else row["competition"],
         "date": row["date"],
+        "kickoff": row["kickoff"] if "kickoff" in row.keys() else None,
         "home_team": row["home_team"],
         "away_team": row["away_team"],
         "status": "finished" if row["home_goals"] is not None else "scheduled",
@@ -75,12 +76,20 @@ def _match_out(row) -> dict:
             "confidence": row["confidence"],
             "generated_at": row["generated_at"],
         }
+    if "odds_prices" in row.keys() and row["odds_prices"]:
+        out["odds"] = {
+            "bookmaker": row["odds_bookmaker"],
+            "updated_at": row["odds_updated_at"],
+            "prices": json.loads(row["odds_prices"]),
+        }
     return out
 
 
 SELECT = """SELECT m.*, p.markets, p.top_scores, p.confidence, p.generated_at,
-                   p.home_xg AS p_home_xg, p.away_xg AS p_away_xg
-            FROM matches m LEFT JOIN predictions p ON p.match_id = m.match_id"""
+                   p.home_xg AS p_home_xg, p.away_xg AS p_away_xg,
+                   o.bookmaker AS odds_bookmaker, o.updated_at AS odds_updated_at, o.prices AS odds_prices
+            FROM matches m LEFT JOIN predictions p ON p.match_id = m.match_id
+                           LEFT JOIN odds o ON o.match_id = m.match_id"""
 
 
 @app.get("/health")
@@ -110,7 +119,7 @@ def predictions(
         q += " AND m.competition = ?"
         args.append(competition)
     with db.connect() as conn:
-        rows = conn.execute(q + " ORDER BY m.date, m.competition", args).fetchall()
+        rows = conn.execute(q + " ORDER BY m.date, m.kickoff, m.competition", args).fetchall()
     return [_match_out(r) for r in rows]
 
 
@@ -121,6 +130,21 @@ def prediction(match_id: str, _: str = Depends(require_key)):
     if not row:
         raise HTTPException(404, "Match not found")
     return _match_out(row)
+
+
+@app.get("/v1/standings")
+def standings(
+    competition: str = Query(..., description="Competition code, e.g. NGA1"),
+    season: str | None = Query(None, description="Season label as stored, e.g. 2026; default: the current season"),
+    _: str = Depends(require_key),
+):
+    """League table worked out from the results we hold (leagues only; cups return an empty table)."""
+    if competition not in BY_CODE:
+        raise HTTPException(404, f"Unknown competition {competition}")
+    if BY_CODE[competition].kind != "league":
+        return {"competition": competition, "season": season, "matches_counted": 0, "rows": []}
+    with db.connect() as conn:
+        return standings_mod.table(conn, competition, season)
 
 
 @app.get("/v1/results")

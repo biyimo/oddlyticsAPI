@@ -43,6 +43,14 @@ class Client:
         return sorted((s["strSeason"] for s in data), reverse=True)[:limit]
 
 
+def _kickoff(e: dict) -> str | None:
+    """strTimestamp is UTC without an offset, e.g. 2025-11-25T17:00:00."""
+    ts = (e.get("strTimestamp") or "").strip()
+    if len(ts) >= 16 and ts[:10] == e.get("dateEvent"):
+        return ts[:19] + "+00:00" if len(ts) >= 19 else ts[:16] + ":00+00:00"
+    return None
+
+
 def parse_event(e: dict, competition) -> dict | None:
     from ..teams import match_id
     if not e.get("dateEvent") or not e.get("strHomeTeam") or not e.get("strAwayTeam"):
@@ -57,6 +65,7 @@ def parse_event(e: dict, competition) -> dict | None:
         "competition": competition.code,
         "season": e.get("strSeason"),
         "date": e["dateEvent"],
+        "kickoff": _kickoff(e),
         "home_team": e["strHomeTeam"],
         "away_team": e["strAwayTeam"],
         "home_goals": int(hs) if played else None,
